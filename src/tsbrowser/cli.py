@@ -9,7 +9,7 @@ import sys
 import queue
 import threading
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from itertools import compress
 from pathlib import Path
 import warnings
@@ -427,12 +427,6 @@ def load_stack(
             chips.append(da)
         # Combine along new "band" or "variable" dimension
         chip_stack = xr.concat(chips, dim=pd.Index(times, name="time"))
-        # Set up temporal filter
-        start = (
-            pd.Timestamp(config["args"].startdate) if config["args"].startdate else None
-        )
-        end = pd.Timestamp(config["args"].stopdate) if config["args"].stopdate else None
-        chip_stack.sel(time=slice(start, end))
     return chip_stack
 
 
@@ -731,6 +725,18 @@ def data_loader(pid_queue, preloaded_data_queue, args, original_geom_df, failed_
                 failed_pids.append(current_pid)
                 continue
 
+        # Consider temporal filter arguments
+        start_date = t_common[0]
+        if args.startdate:
+            start_date = datetime.strptime(args.startdate, '%Y-%m-%d')
+        stop_date = t_common[-1] + timedelta(1)
+        if args.stopdate:
+            stop_date = datetime.strptime(args.stopdate, '%Y-%m-%d')
+        for i, date_time in enumerate(t_common):
+            if not (date_time >= start_date and date_time < stop_date):
+                selector[i] = False
+
+        # Load raster data
         ts = load_stack(
             list(compress(tif_lists["10m"], selector)),
             list(compress(t_common, selector)),
@@ -981,7 +987,6 @@ def run_tsbrowser(args):
     # Load config variables
     load_config(args.config)
     flag_labels.update(config["vars"].add_flag_labels)
-    config["args"] = args
 
     # Set up the log file path after config is loaded
     # Get the directory of the config file
@@ -1129,13 +1134,13 @@ def main():
         "--startdate",
         help="Start date for time series display",
         default="",
-        metavar="YYYYMMDD",
+        metavar="YYYY-MM-DD",
     )
     parser.add_argument(
         "--stopdate",
         help="Stop date for time series display",
         default="",
-        metavar="YYYYMMDD",
+        metavar="YYYY-MM-DD",
     )
     parser.add_argument(
         "--preload-threads",
