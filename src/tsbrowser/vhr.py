@@ -228,15 +228,16 @@ async def get_acquisition_date(
     async with session.get(
         metadata_template, params=params, headers=headers
     ) as response:
-        response.raise_for_status()
-        data = await response.json(content_type=None)
         try:
+            response.raise_for_status()
+            data = await response.json(content_type=None)
+        # try:
             epoch = data["features"][0]["attributes"]["SRC_DATE2"]
             publish_date = datetime.fromtimestamp(
                 epoch / 1000
             )  # from ms to s since epoch
             publish_date_str = publish_date.strftime("%Y-%m-%d")
-        except IndexError:
+        except (IndexError, aiohttp.ClientResponseError, KeyError):
             publish_date_str = "unknown"
     return publish_date_str
 
