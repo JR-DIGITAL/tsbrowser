@@ -76,7 +76,7 @@ def load_config(sConfigFile):
 
 
 class UiEventHandler:
-    def __init__(self, args, ts, vhr_layers, ax, handles):
+    def __init__(self, args, ts, pixel, line, vhr_layers, ax, handles):
         self.args = args
         self.geoarray = ts
         self.t = mdates.date2num(ts.time)
@@ -93,7 +93,7 @@ class UiEventHandler:
         # used to display flags not tied to the current observation set
         self.t_extra = dict()
         for key, band_name in iter(config["vars"].timeseries.items()):
-            y = ts[band_name].isel(x=len(ts.x) // 2, y=len(ts.y) // 2)
+            y = ts[band_name].isel(x=pixel, y=line)
             setattr(self, key, y.data)
 
     def on_pick(self, event):
@@ -341,11 +341,11 @@ def setup_figure(args, pid, interpreter):
     return fig, ax
 
 
-def init_plots(args, ts, vhr_layer, ax):
+def init_plots(args, ts, pixel, line, vhr_layer, ax):
     handles = dict()
     for ax_name, band_name in iter(config["vars"].timeseries.items()):
         # point timeseries is the point in the middle of the image (floored)
-        y = ts[band_name].isel(x=len(ts.x) // 2, y=len(ts.y) // 2)
+        y = ts[band_name].isel(x=pixel, y=line)
         ax[ax_name].plot(ts.time, y, "o", picker=5)
         handles[ax_name] = ax[ax_name].plot(
             ts.time[0], y[0], "o", fillstyle="none", markeredgewidth=2
@@ -366,9 +366,9 @@ def init_plots(args, ts, vhr_layer, ax):
     return handles
 
 
-def add_patches(ax, row, col):
+def add_patches(ax, pixel, line):
     for key, val in iter(config["vars"].images.items()):
-        patch10 = patches.Rectangle((row - 1.5, col - 1.5), 3, 3, fill=False, ec="y")
+        patch10 = patches.Rectangle((pixel - 1.5, line - 1.5), 3, 3, fill=False, ec="y")
         ax[key].add_patch(patch10)
 
 
@@ -409,14 +409,19 @@ def load_stack(
                 continue
             # Slice the chip
             if not config["vars"].legacy_mode:
+                height_px = int(math.ceil(2*half_height_px))
+                row_slice_start = max(0, int(math.ceil(row - half_height_px)))
+                if (row_slice_start + height_px) > len(da.y):
+                    correction = row_slice_start + height_px - len(da.y)
+                    row_slice_start -= correction
+                width_px = int(math.ceil(2*half_width_px))
+                col_slice_start = max(0, int(math.ceil(col - half_width_px)))
+                if (col_slice_start + width_px) > len(da.x):
+                    correction = col_slice_start + width_px - len(da.x)
+                    col_slice_start -= correction
                 da = da.isel(
-                    y=slice(
-                        math.ceil(row - half_height_px),
-                        math.floor(row + half_height_px),
-                    ),
-                    x=slice(
-                        math.ceil(col - half_width_px), math.floor(col + half_width_px)
-                    ),
+                    y=slice(row_slice_start, row_slice_start + height_px),
+                    x=slice(col_slice_start, col_slice_start + width_px),
                 )
             try:
                 da = da.compute()
@@ -628,7 +633,7 @@ def data_loader(pid_queue, preloaded_data_queue, args, original_geom_df, failed_
         # Get target point geometry in raster data projection
         with rasterio.open(tif_lists["10m"][0], "r") as tif:
             target_crs = tif.crs
-            bounds = tif.bounds
+            bounds = tif.bounds # bounds might not be constant, this is currently ignored 
 
         transformer = Transformer.from_crs(
             original_geom_df.crs, target_crs, always_xy=True
@@ -703,13 +708,17 @@ def data_loader(pid_queue, preloaded_data_queue, args, original_geom_df, failed_
                 logger.info("_FillValue not set, skipping no-data check")
                 pass
             overall_assessment = ts_q_bin.mean(dim=["x", "y"])
+            
+            # compute pixel/line indices of the pixel containing the sample point
+            pixel = np.argmin(np.abs(q_stack.x.data - point_reproj.x)).item()
+            line = np.argmin(np.abs(q_stack.y.data - point_reproj.y)).item()
             row_slice = slice(
-                len(q_stack.y) // 2 - config["vars"].specific_radius,
-                len(q_stack.y) // 2 + config["vars"].specific_radius + 1,
+                line - config["vars"].specific_radius,
+                line + config["vars"].specific_radius + 1,
             )
             col_slice = slice(
-                len(q_stack.x) // 2 - config["vars"].specific_radius,
-                len(q_stack.x) // 2 + config["vars"].specific_radius + 1,
+                pixel - config["vars"].specific_radius,
+                pixel + config["vars"].specific_radius + 1,
             )
             specific_assessment = (
                 ts_q_bin.isel(y=row_slice, x=col_slice).mean(dim=["x", "y"])
@@ -828,8 +837,10 @@ def data_loader(pid_queue, preloaded_data_queue, args, original_geom_df, failed_
 
         # row, col of sample in image (might need to be done better)
         # right now it is just assumed to be in the middle of the image
-        row = len(ts.y) // 2
-        col = len(ts.x) // 2
+        # row = len(ts.y) // 2
+        # col = len(ts.x) // 2
+        pixel = np.argmin(np.abs(ts.x.data - point_reproj.x)).item()
+        line = np.argmin(np.abs(ts.y.data - point_reproj.y)).item()
 
         # Load possibly existing flag values
         if config["vars"].flag_dir is None:
@@ -851,8 +862,8 @@ def data_loader(pid_queue, preloaded_data_queue, args, original_geom_df, failed_
                 "ts": ts,
                 "vhr_layers": vhr_layers,
                 "vis": vis,
-                "row": row,
-                "col": col,
+                "pixel": pixel,
+                "line": line,
                 "flag_val_datetime": flag_val_datetime,
                 "flags_file_path": flags_file_path,
             }
@@ -865,8 +876,8 @@ def process_pid(args, preloaded_data):
     ts = preloaded_data["ts"]
     vhr_layers = preloaded_data["vhr_layers"]
     args.vis = preloaded_data["vis"]
-    row = preloaded_data["row"]
-    col = preloaded_data["col"]
+    pixel = preloaded_data["pixel"]
+    line = preloaded_data["line"]
     flag_val_datetime = preloaded_data["flag_val_datetime"]
     flags_file_path = preloaded_data["flags_file_path"]
 
@@ -874,11 +885,11 @@ def process_pid(args, preloaded_data):
 
     # Now set up figure
     fig, ax = setup_figure(args, current_pid, config["vars"].interpreter)
-    handles = init_plots(args, ts, vhr_layers[0], ax)
+    handles = init_plots(args, ts, pixel, line, vhr_layers[0], ax)
 
-    add_patches(ax, row, col)
+    add_patches(ax, pixel, line)
     add_patch_vhr(ax, *vhr_layers[0]["point_pixel_offset_xy"])
-    EventHandler = UiEventHandler(args, ts, vhr_layers, ax, handles)
+    EventHandler = UiEventHandler(args, ts, pixel, line, vhr_layers, ax, handles)
 
     # Manage flags
     flag_val = None
@@ -1144,14 +1155,14 @@ def main():
     )
     parser.add_argument(
         "--preload-threads",
-        help="Number of background threads to preload data (default: 5)",
+        help="Number of background threads to preload data, default %(default)s",
         type=int,
         default=1,
         metavar="INT",
     )
     parser.add_argument(
         "--queue-length",
-        help="Maximum number of items to preload",
+        help="Maximum number of items to preload, default %(default)s",
         type=int,
         default=1,
         metavar="INT",
